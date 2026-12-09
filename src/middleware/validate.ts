@@ -3,7 +3,7 @@ import type { ZodType } from 'zod';
 import { ValidationError } from '../errors.js';
 
 export function validate(
-  target: 'body' | 'query' | 'params',
+  target: 'body' | 'query' | 'params' | 'headers',
   schema: ZodType,
 ): RequestHandler {
   return (req, _res, next) => {

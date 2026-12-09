@@ -317,7 +317,7 @@ describe('ledger schema integrity', () => {
     );
   });
 
-  it('rolls both migrations down and reapplies them with the seed intact', async () => {
+  it('rolls all migrations down and reapplies them with the seed intact', async () => {
     try {
       await migrateTestDatabase('down');
       const result = await pool.query(

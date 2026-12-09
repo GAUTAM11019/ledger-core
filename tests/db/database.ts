@@ -29,7 +29,7 @@ export async function migrateTestDatabase(direction: 'up' | 'down') {
       dir: fileURLToPath(new URL('../../migrations', import.meta.url)),
       migrationsTable: 'pgmigrations',
       direction,
-      count: direction === 'down' ? 2 : Infinity,
+      count: Infinity,
       log: () => {},
     });
   } finally {

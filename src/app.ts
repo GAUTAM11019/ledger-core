@@ -7,6 +7,8 @@ import { errorHandler } from './middleware/error-handler.js';
 import { healthRouter } from './routes/health.routes.js';
 import { accountsRouter } from './routes/accounts.routes.js';
 import { walletsRouter } from './routes/wallets.routes.js';
+import { transfersRouter } from './routes/transfers.routes.js';
+import { adminRouter } from './routes/admin.routes.js';
 
 export function createApp() {
   const app = express();
@@ -33,6 +35,8 @@ export function createApp() {
   app.use(healthRouter);
   app.use(accountsRouter);
   app.use(walletsRouter);
+  app.use(transfersRouter);
+  app.use(adminRouter);
   app.use((_req, _res, next) => next(new NotFoundError('Route not found')));
   app.use(errorHandler);
   return app;
