@@ -2,3 +2,6 @@ node_modules
 dist
 coverage
 package-lock.json
+.verification
+openapi.yaml
+postman_collection.json

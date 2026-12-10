@@ -1,6 +1,215 @@
 # Ledgerly
 
-Node 20, Express and PostgreSQL 16 ledger API using raw SQL.
+[![CI](https://github.com/GAUTAM11019/ledger-core/actions/workflows/ci.yml/badge.svg)](https://github.com/GAUTAM11019/ledger-core/actions/workflows/ci.yml)
+
+Ledgerly is a double-entry ledger and wallet REST API for INR. Every money
+movement creates an immutable transfer and balanced debit/credit entries.
+It uses Node 20, strict TypeScript, Express, PostgreSQL 16, and parameterized
+raw SQL through `pg`; there is no ORM.
+
+## Quick start
+
+Requirements: Node 20, npm, Docker with Compose. The walkthrough additionally
+uses Bash, curl and jq (on Windows, use Git Bash or WSL).
+
+```bash
+git clone https://github.com/GAUTAM11019/ledger-core.git
+cd ledger-core
+npm ci
+cp .env.example .env
+# Edit .env: replace ADMIN_API_KEY with a long random secret.
+docker compose up -d --wait
+npm run migrate:up
+npm run dev
+```
+
+PostgreSQL creates `ledgerly` and `ledgerly_test` on the first volume
+initialization. The API listens on port 3000 by default. Docker's database
+credentials are for local development. Keep `.env` out of version control.
+For a compiled build, run `npm run build` followed by `npm start`.
+
+In another terminal:
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run test:concurrency:repeat
+```
+
+Tests migrate and reset **only `ledgerly_test`** using a privileged test helper;
+never point them at production. Tests explicitly disable rate limits except
+where the limiter itself is under test. The GitHub workflow uses Node 20 and a
+PostgreSQL 16 service, then runs typecheck, lint, artifact validation, migrations,
+the full suite, and the build.
+
+## API documentation
+
+- Open [Swagger UI](http://localhost:3000/docs) after starting the API.
+- [openapi.yaml](openapi.yaml) is the OpenAPI 3.0.3 export, also served at
+  `/openapi.yaml`; Swagger UI consumes `/docs/openapi.json`.
+- Import [postman_collection.json](postman_collection.json) into Postman. Set
+  `baseUrl` and `adminApiKey` locally, then run the requests in order. Signup
+  scripts capture account keys/wallet IDs; the replay request retains the same
+  key and body. Do not export populated credentials back into the repository.
+- Edit `scripts/export-api.mjs` and run `npm run docs:export` to regenerate the
+  spec and collection. Tests validate OpenAPI and CI detects stale exports.
+
+## Architecture
+
+```text
+HTTP middleware (request ID, security, limits, auth, Zod)
+  -> routes (HTTP inputs/status/headers)
+    -> services (ownership, funds, idempotency, reversal policy)
+      -> repositories (parameterized SQL)
+        -> PostgreSQL (constraints, indexes, integrity triggers)
+```
+
+`src/app.ts` constructs the app without listening. `src/server.ts` owns listening
+and shutdown. `src/db/pool.ts` owns transaction boundaries, retries and release.
+Money services update the ledger and cached balances in the same transaction.
+Authentication hashes keys; neither plaintext keys nor Authorization headers
+are logged. Services emit money-movement events only after commit.
+
+```mermaid
+erDiagram
+    accounts ||--o{ api_keys : authenticates
+    accounts o|--o{ wallets : owns
+    accounts o|--o{ transfers : initiates
+    wallets ||--o{ transfers : sends
+    wallets ||--o{ transfers : receives
+    transfers ||--o{ ledger_entries : records
+    wallets ||--o{ ledger_entries : posts
+    transfers o|--o| transfers : reverses
+    accounts {
+        uuid id PK
+        text name
+        text email UK
+        timestamptz created_at
+    }
+    api_keys {
+        uuid id PK
+        uuid account_id FK
+        text key_hash UK
+        text key_prefix
+        timestamptz revoked_at
+        timestamptz created_at
+    }
+    wallets {
+        uuid id PK
+        uuid account_id FK "nullable for system wallets"
+        text name
+        text kind
+        char currency
+        bigint balance_minor
+        timestamptz created_at
+    }
+    transfers {
+        uuid id PK
+        bigint seq UK
+        text type
+        text status
+        bigint amount_minor
+        uuid from_wallet_id FK
+        uuid to_wallet_id FK
+        uuid reverses_transfer_id FK,UK
+        text idempotency_key
+        text request_hash
+        uuid initiated_by_account_id FK
+        text description
+        timestamptz created_at
+    }
+    ledger_entries {
+        bigint id PK
+        uuid transfer_id FK
+        uuid wallet_id FK
+        bigint amount_minor
+        timestamptz created_at
+    }
+```
+
+## Curl walkthrough
+
+With the API running, use the same `.env` file in a Bash terminal. Every POST
+sends JSON. API keys are captured into local variables and returned only once.
+
+```bash
+set -a
+. ./.env
+set +a
+BASE=http://localhost:3000
+RUN=$(date +%s)
+
+ALICE=$(curl --fail-with-body -sS "$BASE/v1/accounts" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Alice\",\"email\":\"alice.$RUN@example.com\"}")
+BOB=$(curl --fail-with-body -sS "$BASE/v1/accounts" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Bob\",\"email\":\"bob.$RUN@example.com\"}")
+ALICE_KEY=$(printf '%s' "$ALICE" | jq -r .apiKey)
+BOB_KEY=$(printf '%s' "$BOB" | jq -r .apiKey)
+ALICE_WALLET=$(printf '%s' "$ALICE" | jq -r .wallet.id)
+BOB_WALLET=$(printf '%s' "$BOB" | jq -r .wallet.id)
+
+# 1000 paise enters via EXTERNAL (admin only).
+curl --fail-with-body -sS "$BASE/v1/deposits" \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: demo-deposit-$RUN" \
+  -d "{\"walletId\":\"$ALICE_WALLET\",\"amountMinor\":1000}"
+
+BODY=$(jq -n --arg from "$ALICE_WALLET" --arg to "$BOB_WALLET" \
+  '{fromWalletId:$from,toWalletId:$to,amountMinor:100,description:"Lunch"}')
+TRANSFER=$(curl --fail-with-body -sS "$BASE/v1/transfers" \
+  -H "Authorization: Bearer $ALICE_KEY" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: demo-transfer-$RUN" -d "$BODY")
+TRANSFER_ID=$(printf '%s' "$TRANSFER" | jq -r .transfer.id)
+
+# Same body and key: 200, Idempotent-Replay: true, no second movement.
+curl --fail-with-body -sS -i "$BASE/v1/transfers" \
+  -H "Authorization: Bearer $ALICE_KEY" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: demo-transfer-$RUN" -d "$BODY"
+
+# Bob is the original recipient and may refund the ordinary transfer.
+curl --fail-with-body -sS "$BASE/v1/transfers/$TRANSFER_ID/reverse" \
+  -H "Authorization: Bearer $BOB_KEY" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: demo-reversal-$RUN" -d '{}'
+
+curl --fail-with-body -sS "$BASE/v1/admin/reconciliation" \
+  -H "Authorization: Bearer $ADMIN_API_KEY" | jq
+```
+
+The final report should be `ok`; Alice has 1000 paise, Bob has 0, and EXTERNAL
+has -1000. Replays count as requests for rate limiting but do not add ledger rows.
+
+## Design decisions
+
+- **Integer money:** paise in PostgreSQL BIGINT; arithmetic uses BigInt. Inputs
+  must be positive safe JSON integers. Identifier/cursor BIGINTs use strings.
+  Ordinary money responses refuse unsafe conversion; reconciliation emits exact
+  integer tokens and requires lossless parsing for exceptionally large drift.
+- **Append-only ledger:** UPDATE, DELETE and TRUNCATE triggers protect transfers
+  and entries. A deferred constraint trigger checks each transfer's entry sum at
+  commit. Corrections append compensating entries; they never edit history.
+- **Source of truth versus cache:** ledger entries define balances.
+  `wallets.balance_minor` is a cache updated in the posting transaction.
+  Reconciliation compares them in a consistent read-only snapshot, without repairs.
+- **Idempotency:** a canonical semantic request hash and unique account/key
+  indexes serialize competing claims. Admin uses a separate shared namespace.
+  Identical committed retries replay; changed semantics return 422. Failed
+  transactions roll back the claim, so the same key can execute after funding
+  or another correction. No failed-response snapshot is retained.
+- **Lock ordering:** all affected wallets are locked by ascending UUID in one
+  query. Transfer wallet foreign keys are deferred so insert-before-lock cannot
+  create KEY SHARE lock upgrades in the wrong order. Only confirmed serialization
+  failures/deadlocks are retried, at most three times after the first attempt.
+- **Reversals:** admin can reverse eligible transfers, deposits and withdrawals;
+  an account can reverse an ordinary transfer only as its recipient. One reversal
+  per original is enforced by UNIQUE. Reversals of reversals are rejected, and
+  reversals never create negative user balances.
+- **Deliberate exclusions:** no multi-currency or FX, authorization holds, or
+  external payment rails. EXTERNAL is a bookkeeping counterparty; a deposit API
+  call does not charge a card or confirm a bank payment. Limits are per-process,
+  not distributed; keyset history is not a cross-request database snapshot.
 
 ## Development
 

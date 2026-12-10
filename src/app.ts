@@ -16,6 +16,7 @@ import {
   type RateLimitConfig,
 } from './middleware/rate-limits.js';
 import { adminRouter } from './routes/admin.routes.js';
+import { docsRouter } from './routes/docs.routes.js';
 
 export function createApp(
   options: { logger?: Logger; rateLimits?: Partial<RateLimitConfig> } = {},
@@ -73,6 +74,7 @@ export function createApp(
     }),
   );
   app.use(healthRouter);
+  app.use(docsRouter);
   app.use(accountsRouter);
   app.use(walletsRouter);
   app.use(createTransfersRouter(limits.money));

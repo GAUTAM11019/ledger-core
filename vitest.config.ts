@@ -3,6 +3,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
+    exclude: ['**/node_modules/**', '**/.git/**', '**/.verification/**'],
     globalSetup: ['./tests/db/global-setup.ts'],
     // Integration files share one database, including schema rollback tests.
     fileParallelism: false,

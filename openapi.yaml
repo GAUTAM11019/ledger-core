@@ -1,0 +1,1341 @@
+openapi: 3.0.3
+info:
+  title: Ledgerly API
+  version: 1.0.0
+  description: "Double-entry INR ledger and wallet API. Amounts are integer paise.
+    POST requires JSON, including bodyless reversals; maximum body size 10kb.
+    Account keys are returned once at signup. Admin uses ADMIN_API_KEY. Limits:
+    global IP, stricter signup IP, and account-scoped money limits. Idempotency
+    is scoped per account, with a shared separate admin namespace. Failed
+    transactions do not reserve keys; retry after correcting the failure.
+    Idempotent replays return the original transfer, 200 and Idempotent-Replay:
+    true. All JSON API errors use Error. Documentation/static assets are outside
+    that JSON contract."
+servers:
+  - url: /
+    description: This server
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: health
+      summary: Database health
+      description: Runs SELECT 1. Public.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Healthy.
+          headers:
+            X-Request-Id: &a1
+              description: Echoed incoming X-Request-Id, or a generated UUID.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ok
+                required:
+                  - status
+                additionalProperties: false
+              example:
+                status: ok
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security: []
+  /v1/accounts:
+    post:
+      operationId: createAccount
+      summary: Create account, wallet and API key
+      description: Public. Atomically creates one account, one default user wallet,
+        and one API key. Duplicate email returns 409. apiKey is returned once;
+        only its SHA-256 hash and eight-character prefix are stored.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "201":
+          description: "Account created; Cache-Control: no-store."
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignupResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignupRequest"
+            example:
+              name: Alice
+              email: alice@example.com
+  /v1/wallets:
+    get:
+      operationId: listWallets
+      summary: List owned wallets
+      description: Account keys only. Admin keys return 403. Balance JSON numbers are
+        safe integers; out-of-range balances return 422.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Owned wallets.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallets:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Wallet"
+                required:
+                  - wallets
+                additionalProperties: false
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+  /v1/wallets/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getWallet
+      summary: Get owned wallet
+      description: Account keys only. Missing or unowned wallets return the same 404.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Wallet with cached balance.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  wallet:
+                    $ref: "#/components/schemas/Wallet"
+                required:
+                  - wallet
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+  /v1/wallets/{id}/entries:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: walletEntries
+      summary: Page wallet ledger entries
+      description: Account keys only; unowned wallet returns 404. Newest bigint id
+        first; no OFFSET. Keep filters unchanged when following nextCursor. This
+        is keyset traversal, not a cross-request snapshot.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - &a2
+          $ref: "#/components/parameters/Limit"
+        - &a3
+          $ref: "#/components/parameters/Cursor"
+        - &a4
+          $ref: "#/components/parameters/From"
+        - &a5
+          $ref: "#/components/parameters/To"
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum:
+              - debit
+              - credit
+      responses:
+        "200":
+          description: Page of signed ledger entries.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntryPage"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+  /v1/transfers:
+    get:
+      operationId: listTransfers
+      summary: Page transfers involving owned wallets
+      description: Account keys only. Includes incoming, outgoing and internal
+        transfers once each; newest seq first. walletId must be owned, otherwise
+        404. Amount and date bounds are inclusive.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - *a2
+        - *a3
+        - *a4
+        - *a5
+        - name: type
+          in: query
+          schema: &a16
+            type: string
+            enum:
+              - transfer
+              - deposit
+              - withdrawal
+              - reversal
+        - name: walletId
+          in: query
+          schema: &a13
+            type: string
+            format: uuid
+        - name: minAmountMinor
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+            description: Integer paise; INR only.
+        - name: maxAmountMinor
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+            description: Integer paise; INR only.
+      responses:
+        "200":
+          description: Transfer page.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferPage"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+    post:
+      operationId: createTransfer
+      summary: Transfer between user wallets
+      description: Account must own the sender; foreign sender returns 404. Funds,
+        ledger entries and cache updates commit atomically. Changed-body key
+        reuse returns 422 IDEMPOTENCY_KEY_REUSED. Failed-then-retry is allowed.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Identical committed request replayed; no new money movement.
+          headers:
+            X-Request-Id: *a1
+            Idempotent-Replay:
+              schema:
+                type: string
+                enum:
+                  - "true"
+              description: Present only on a replay.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: &a6
+                  id: 7d6c96e2-48ab-4453-a23b-5aa772df1b75
+                  seq: "42"
+                  type: transfer
+                  status: completed
+                  amount_minor: 100
+                  from_wallet_id: 085b41d5-4597-4377-9632-f449e64615aa
+                  to_wallet_id: 8f150054-962e-409b-81cd-ab9ba67af285
+                  reverses_transfer_id: null
+                  description: null
+                  initiated_by_account_id: 96b8cf90-b99c-4902-a582-912e0962dcfe
+                  created_at: 2026-12-10T00:00:00.000Z
+        "201":
+          description: New committed movement.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: *a6
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferRequest"
+            example:
+              fromWalletId: 085b41d5-4597-4377-9632-f449e64615aa
+              toWalletId: 8f150054-962e-409b-81cd-ab9ba67af285
+              amountMinor: 100
+              description: Lunch
+  /v1/transfers/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getTransfer
+      summary: Get a transfer and reversal reference
+      description: Either wallet owner or admin. Other callers and unknown IDs return 404.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Transfer with reversedBy (UUID or null).
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfer:
+                    $ref: "#/components/schemas/TransferDetails"
+                required:
+                  - transfer
+                additionalProperties: false
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+  /v1/transfers/{id}/reverse:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: reverseTransfer
+      summary: Append a compensating reversal
+      description: Admins may reverse completed transfers, deposits or withdrawals.
+        Account callers may reverse ordinary transfers only if they own the
+        original recipient wallet. Sender-only callers receive 403; unrelated
+        callers receive 404. Reversing a reversal returns 409. A second reversal
+        under a different key returns 409 ALREADY_REVERSED. User wallets must
+        have funds; reversals never make user balances negative. JSON
+        Content-Type is mandatory even when the body is omitted.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Identical committed request replayed; no new money movement.
+          headers:
+            X-Request-Id: *a1
+            Idempotent-Replay:
+              schema:
+                type: string
+                enum:
+                  - "true"
+              description: Present only on a replay.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: &a7
+                  id: 7e233014-eb61-4272-b383-88e0065bc24d
+                  seq: "42"
+                  type: reversal
+                  status: completed
+                  amount_minor: 100
+                  from_wallet_id: 8f150054-962e-409b-81cd-ab9ba67af285
+                  to_wallet_id: 085b41d5-4597-4377-9632-f449e64615aa
+                  reverses_transfer_id: 7d6c96e2-48ab-4453-a23b-5aa772df1b75
+                  description: null
+                  initiated_by_account_id: 96b8cf90-b99c-4902-a582-912e0962dcfe
+                  created_at: 2026-12-10T00:00:00.000Z
+        "201":
+          description: New committed movement.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: *a7
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+              additionalProperties: false
+            example: {}
+  /v1/deposits:
+    post:
+      operationId: deposit
+      summary: Deposit from EXTERNAL
+      description: Admin only. Moves funds from the fixed EXTERNAL system wallet to a
+        user wallet.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Identical committed request replayed; no new money movement.
+          headers:
+            X-Request-Id: *a1
+            Idempotent-Replay:
+              schema:
+                type: string
+                enum:
+                  - "true"
+              description: Present only on a replay.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: &a8
+                  id: 7d6c96e2-48ab-4453-a23b-5aa772df1b75
+                  seq: "42"
+                  type: deposit
+                  status: completed
+                  amount_minor: 100
+                  from_wallet_id: 00000000-0000-0000-0000-000000000001
+                  to_wallet_id: 8f150054-962e-409b-81cd-ab9ba67af285
+                  reverses_transfer_id: null
+                  description: null
+                  initiated_by_account_id: null
+                  created_at: 2026-12-10T00:00:00.000Z
+        "201":
+          description: New committed movement.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: *a8
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FundingRequest"
+            example:
+              walletId: 8f150054-962e-409b-81cd-ab9ba67af285
+              amountMinor: 1000
+  /v1/withdrawals:
+    post:
+      operationId: withdraw
+      summary: Withdraw to EXTERNAL
+      description: Admin only. Debits a funded user wallet and credits EXTERNAL.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Identical committed request replayed; no new money movement.
+          headers:
+            X-Request-Id: *a1
+            Idempotent-Replay:
+              schema:
+                type: string
+                enum:
+                  - "true"
+              description: Present only on a replay.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: &a9
+                  id: 7d6c96e2-48ab-4453-a23b-5aa772df1b75
+                  seq: "42"
+                  type: withdrawal
+                  status: completed
+                  amount_minor: 100
+                  from_wallet_id: 085b41d5-4597-4377-9632-f449e64615aa
+                  to_wallet_id: 00000000-0000-0000-0000-000000000001
+                  reverses_transfer_id: null
+                  description: null
+                  initiated_by_account_id: null
+                  created_at: 2026-12-10T00:00:00.000Z
+        "201":
+          description: New committed movement.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferResponse"
+              example:
+                transfer: *a9
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "413":
+          $ref: "#/components/responses/Error413"
+        "415":
+          $ref: "#/components/responses/Error415"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FundingRequest"
+            example:
+              walletId: 8f150054-962e-409b-81cd-ab9ba67af285
+              amountMinor: 100
+  /v1/admin/reconciliation:
+    get:
+      operationId: reconcile
+      summary: Read-only reconciliation snapshot
+      description: Admin only. All checks use one REPEATABLE READ, READ ONLY
+        transaction. Drift returns 200 with status mismatch; no repairs occur.
+        Exact JSON integer tokens may exceed JavaScript safe integers; consumers
+        must use lossless parsing.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Consistent snapshot; ok or mismatch.
+          headers:
+            X-Request-Id: *a1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reconciliation"
+              examples:
+                healthy:
+                  value:
+                    status: ok
+                    checkedAt: 2026-12-10T00:00:00.000Z
+                    checks:
+                      globalEntrySumIsZero: true
+                      globalEntrySum: 0
+                      unbalancedTransfers: &a10 []
+                      walletBalanceMismatches: []
+                      transfersWithoutEntries: &a11 []
+                      counts: &a12
+                        wallets: 3
+                        transfers: 1
+                        entries: 2
+                drift:
+                  value:
+                    status: mismatch
+                    checkedAt: 2026-12-10T00:00:00.000Z
+                    checks:
+                      globalEntrySumIsZero: true
+                      globalEntrySum: 0
+                      unbalancedTransfers: *a10
+                      walletBalanceMismatches:
+                        - walletId: 8f150054-962e-409b-81cd-ab9ba67af285
+                          cachedBalance: 1037
+                          computedBalance: 1000
+                      transfersWithoutEntries: *a11
+                      counts: *a12
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+  /docs:
+    get:
+      operationId: docs
+      summary: Swagger UI
+      description: Public interactive documentation. Static assets are served under /docs/.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Swagger UI HTML.
+          content:
+            text/html:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security: []
+  /openapi.yaml:
+    get:
+      operationId: openapiYaml
+      summary: Download OpenAPI YAML
+      description: Public specification.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: OpenAPI 3 specification.
+          content:
+            application/yaml:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security: []
+  /docs/openapi.json:
+    get:
+      operationId: openapiJson
+      summary: OpenAPI JSON for Swagger UI
+      description: Public JSON rendering of openapi.yaml.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: OpenAPI document.
+          content:
+            application/json:
+              schema:
+                type: object
+        "429":
+          $ref: "#/components/responses/Error429"
+        "500":
+          $ref: "#/components/responses/Error500"
+        "503":
+          $ref: "#/components/responses/Error503"
+      security: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API key
+      description: Use the signup apiKey for account routes or ADMIN_API_KEY for admin
+        routes; never send both.
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Optional correlation ID; echoed in response headers and errors.
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: *a13
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 64
+      description: Reuse for identical retries. Only committed operations reserve a key.
+      example: transfer-demo-0001
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+        maxLength: 26
+        pattern: ^[A-Za-z0-9_-]+$
+      description: Opaque canonical base64url of the last positive bigint id/seq.
+        Invalid/noncanonical/out-of-range cursors return 400.
+      example: NDI
+    From:
+      name: from
+      in: query
+      schema:
+        type: string
+      description: Inclusive ISO date or timestamp with timezone. A date-only value
+        means midnight UTC; from must not exceed to.
+      example: 2026-12-10T00:00:00Z
+    To:
+      name: to
+      in: query
+      schema:
+        type: string
+      description: Inclusive ISO date or timestamp with timezone. A date-only value
+        means midnight UTC; from must not exceed to.
+      example: 2026-12-10T00:00:00Z
+  responses:
+    Error400:
+      description: Request validation failed
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: Request validation failed
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error401:
+      description: Invalid API key
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: Invalid API key
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error403:
+      description: Admin access required
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: FORBIDDEN
+              message: Admin access required
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error404:
+      description: Wallet not found
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: NOT_FOUND
+              message: Wallet not found
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error409:
+      description: Resource already exists
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            duplicate:
+              value:
+                error:
+                  code: CONFLICT
+                  message: Resource already exists
+                  requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+            reversed:
+              value:
+                error:
+                  code: ALREADY_REVERSED
+                  message: Transfer has already been reversed
+                  requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error413:
+      description: JSON body exceeds 10kb
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: PAYLOAD_TOO_LARGE
+              message: JSON body exceeds 10kb
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error415:
+      description: POST requests require application/json
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: UNSUPPORTED_MEDIA_TYPE
+              message: POST requests require application/json
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error422:
+      description: Request violates a data constraint
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            insufficientFunds:
+              value:
+                error:
+                  code: INSUFFICIENT_FUNDS
+                  message: Insufficient funds
+                  requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+            reusedKey:
+              value:
+                error:
+                  code: IDEMPOTENCY_KEY_REUSED
+                  message: Idempotency key was already used for a different request
+                  requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+            constraint:
+              value:
+                error:
+                  code: UNPROCESSABLE
+                  message: Request violates a data constraint
+                  requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error429:
+      description: Too many requests
+      headers:
+        X-Request-Id: *a1
+        Retry-After:
+          description: Seconds until the rate-limit bucket resets.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: RATE_LIMIT_EXCEEDED
+              message: Too many requests
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error500:
+      description: Internal server error
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: Internal server error
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+    Error503:
+      description: Transaction could not be completed; retry later
+      headers:
+        X-Request-Id: *a1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: Transaction could not be completed; retry later
+              requestId: 086374a8-8d4e-47bd-a26b-456cc315c31d
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              description: Optional structured validation details.
+              nullable: true
+            requestId:
+              type: string
+          required:
+            - code
+            - message
+            - requestId
+          additionalProperties: false
+      required:
+        - error
+      additionalProperties: false
+    Account:
+      type: object
+      properties:
+        id: *a13
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        created_at: &a14
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - email
+        - created_at
+      additionalProperties: false
+    Wallet:
+      type: object
+      properties:
+        id: *a13
+        account_id:
+          type: string
+          format: uuid
+          nullable: true
+        name:
+          type: string
+          nullable: true
+        kind:
+          type: string
+          enum:
+            - user
+            - system
+        currency:
+          type: string
+          enum:
+            - INR
+        balance_minor:
+          type: integer
+          minimum: -9007199254740991
+          maximum: 9007199254740991
+        created_at: *a14
+      required:
+        - id
+        - account_id
+        - name
+        - kind
+        - currency
+        - balance_minor
+        - created_at
+      additionalProperties: false
+    SignupRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Trimmed; must not be blank.
+        email:
+          type: string
+          format: email
+      required:
+        - name
+        - email
+      additionalProperties: false
+    SignupResponse:
+      type: object
+      properties:
+        account:
+          $ref: "#/components/schemas/Account"
+        wallet:
+          $ref: "#/components/schemas/Wallet"
+        apiKey:
+          type: string
+          pattern: ^lk_[A-Za-z0-9_-]{43}$
+          description: Returned once; 32 random bytes in base64url after lk_.
+      required:
+        - account
+        - wallet
+        - apiKey
+      additionalProperties: false
+    TransferRequest:
+      type: object
+      properties:
+        fromWalletId: *a13
+        toWalletId: *a13
+        amountMinor: &a15
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          description: Integer paise; INR only.
+        description:
+          type: string
+      required:
+        - fromWalletId
+        - toWalletId
+        - amountMinor
+      additionalProperties: false
+    FundingRequest:
+      type: object
+      properties:
+        walletId: *a13
+        amountMinor: *a15
+      required:
+        - walletId
+        - amountMinor
+      additionalProperties: false
+    Transfer:
+      type: object
+      properties:
+        id: *a13
+        seq: &a17
+          type: string
+          pattern: ^[1-9][0-9]*$
+          description: Exact BIGINT identifier encoded as a decimal string.
+        type: *a16
+        status: &a19
+          type: string
+          enum:
+            - completed
+        amount_minor: *a15
+        from_wallet_id: *a13
+        to_wallet_id: *a13
+        reverses_transfer_id: &a20
+          type: string
+          format: uuid
+          nullable: true
+        description: &a21
+          type: string
+          nullable: true
+        initiated_by_account_id: &a22
+          type: string
+          format: uuid
+          nullable: true
+        created_at: *a14
+      required:
+        - id
+        - seq
+        - type
+        - status
+        - amount_minor
+        - from_wallet_id
+        - to_wallet_id
+        - reverses_transfer_id
+        - description
+        - initiated_by_account_id
+        - created_at
+      additionalProperties: false
+    TransferResponse:
+      type: object
+      properties:
+        transfer:
+          $ref: "#/components/schemas/Transfer"
+      required:
+        - transfer
+      additionalProperties: false
+    Entry:
+      type: object
+      properties:
+        id: *a17
+        transfer_id: *a13
+        wallet_id: *a13
+        amount_minor:
+          type: integer
+          minimum: -9007199254740991
+          maximum: 9007199254740991
+          not:
+            enum:
+              - 0
+        created_at: *a14
+      required:
+        - id
+        - transfer_id
+        - wallet_id
+        - amount_minor
+        - created_at
+      additionalProperties: false
+    EntryPage:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Entry"
+        nextCursor:
+          type: string
+          nullable: true
+      required:
+        - data
+        - nextCursor
+      additionalProperties: false
+    TransferPage:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transfer"
+        nextCursor:
+          type: string
+          nullable: true
+      required:
+        - data
+        - nextCursor
+      additionalProperties: false
+    Reconciliation:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - mismatch
+        checkedAt: *a14
+        checks:
+          type: object
+          properties:
+            globalEntrySumIsZero:
+              type: boolean
+            globalEntrySum: &a18
+              type: integer
+              description: Exact JSON integer token; use a lossless JSON parser outside the
+                JavaScript safe-integer range.
+            unbalancedTransfers:
+              type: array
+              items: *a13
+            walletBalanceMismatches:
+              type: array
+              items:
+                type: object
+                properties:
+                  walletId: *a13
+                  cachedBalance: *a18
+                  computedBalance: *a18
+                required:
+                  - walletId
+                  - cachedBalance
+                  - computedBalance
+                additionalProperties: false
+            transfersWithoutEntries:
+              type: array
+              items: *a13
+            counts:
+              type: object
+              properties:
+                wallets:
+                  type: integer
+                  description: Exact JSON integer token; use a lossless JSON parser outside the
+                    JavaScript safe-integer range.
+                  minimum: 0
+                transfers:
+                  type: integer
+                  description: Exact JSON integer token; use a lossless JSON parser outside the
+                    JavaScript safe-integer range.
+                  minimum: 0
+                entries:
+                  type: integer
+                  description: Exact JSON integer token; use a lossless JSON parser outside the
+                    JavaScript safe-integer range.
+                  minimum: 0
+              required:
+                - wallets
+                - transfers
+                - entries
+              additionalProperties: false
+          required:
+            - globalEntrySumIsZero
+            - globalEntrySum
+            - unbalancedTransfers
+            - walletBalanceMismatches
+            - transfersWithoutEntries
+            - counts
+          additionalProperties: false
+      required:
+        - status
+        - checkedAt
+        - checks
+      additionalProperties: false
+    TransferDetails:
+      type: object
+      properties:
+        id: *a13
+        seq: *a17
+        type: *a16
+        status: *a19
+        amount_minor: *a15
+        from_wallet_id: *a13
+        to_wallet_id: *a13
+        reverses_transfer_id: *a20
+        description: *a21
+        initiated_by_account_id: *a22
+        created_at: *a14
+        reversedBy:
+          type: string
+          format: uuid
+          nullable: true
+      required:
+        - id
+        - seq
+        - type
+        - status
+        - amount_minor
+        - from_wallet_id
+        - to_wallet_id
+        - reverses_transfer_id
+        - description
+        - initiated_by_account_id
+        - created_at
+        - reversedBy
+      additionalProperties: false
