@@ -10,6 +10,27 @@ import { logger } from '../src/logger.js';
 
 afterEach(() => vi.restoreAllMocks());
 describe('HTTP API', () => {
+  it.each([
+    ['23505', 409, 'CONFLICT'],
+    ['23514', 422, 'UNPROCESSABLE'],
+    ['40001', 503, 'SERVICE_UNAVAILABLE'],
+    ['40P01', 503, 'SERVICE_UNAVAILABLE'],
+  ] as const)(
+    'maps PostgreSQL %s without exposing database details',
+    async (code, status, errorCode) => {
+      vi.spyOn(pool, 'query').mockRejectedValue({
+        code,
+        detail: 'private-database-value',
+      });
+      const response = await request(createApp()).get('/health');
+      expect(response.status).toBe(status);
+      expect(response.body.error.code).toBe(errorCode);
+      expect(response.body.error.requestId).toBe(
+        response.headers['x-request-id'],
+      );
+      expect(response.text).not.toContain('private-database-value');
+    },
+  );
   it('checks the database for health', async () => {
     const query = vi
       .spyOn(pool, 'query')

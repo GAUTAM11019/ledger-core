@@ -18,8 +18,21 @@ it.each([
   { PORT: '3.5' },
   { LOG_LEVEL: 'invalid' },
   { NODE_ENV: 'invalid' },
+  { RATE_LIMIT_ENABLED: 'yes' },
+  { RATE_LIMIT_GLOBAL_MAX: '0' },
+  { RATE_LIMIT_WINDOW_MS: '-1' },
 ])('rejects invalid configuration %j', (overrides) => {
   expect(() => loadConfig({ ...valid, ...overrides })).toThrow(
     'Invalid configuration',
   );
+});
+it('disables rate limits in tests unless explicitly enabled', () => {
+  expect(loadConfig({ ...valid, NODE_ENV: 'test' }).RATE_LIMIT_ENABLED).toBe(
+    false,
+  );
+  expect(
+    loadConfig({ ...valid, NODE_ENV: 'test', RATE_LIMIT_ENABLED: 'true' })
+      .RATE_LIMIT_ENABLED,
+  ).toBe(true);
+  expect(loadConfig(valid).RATE_LIMIT_ENABLED).toBe(true);
 });

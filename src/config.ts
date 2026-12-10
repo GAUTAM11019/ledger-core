@@ -15,6 +15,17 @@ const schema = z.object({
   NODE_ENV: z
     .enum(['development', 'test', 'production'])
     .default('development'),
+  RATE_LIMIT_ENABLED: z.enum(['true', 'false']).optional(),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  RATE_LIMIT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(2147483647)
+    .default(60000),
+  RATE_LIMIT_GLOBAL_MAX: z.coerce.number().int().positive().default(300),
+  RATE_LIMIT_ACCOUNTS_MAX: z.coerce.number().int().positive().default(10),
+  RATE_LIMIT_MONEY_MAX: z.coerce.number().int().positive().default(60),
 });
 
 export function loadConfig(env: NodeJS.ProcessEnv) {
@@ -26,7 +37,14 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     );
   }
   const { ADMIN_API_KEY, ...values } = result.data;
-  return { ...values, ADMIN_API_KEY_HASH: ADMIN_API_KEY };
+  return {
+    ...values,
+    ADMIN_API_KEY_HASH: ADMIN_API_KEY,
+    RATE_LIMIT_ENABLED:
+      values.RATE_LIMIT_ENABLED === undefined
+        ? values.NODE_ENV !== 'test'
+        : values.RATE_LIMIT_ENABLED === 'true',
+  };
 }
 
 export const config = loadConfig(process.env);

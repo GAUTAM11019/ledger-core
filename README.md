@@ -119,3 +119,61 @@ outside the safe JavaScript Number range. Consumers handling such values must
 use a lossless JSON parser; ordinary `JSON.parse` may round them. This endpoint
 uses exact integer serialization so large drift still returns a report rather
 than failing or silently rounding.
+
+## HTTP limits and failure handling
+
+All POST requests, including bodyless reversals, must send `Content-Type:
+application/json` (JSON media types ending in `+json` are also accepted).
+Other or missing types return 415. JSON bodies are limited to 10kb; oversized
+bodies return 413. Helmet sets security headers and `X-Powered-By` is disabled.
+
+Rate limits use in-memory counters per application process. For the configured
+window, the defaults are 300 requests per IP globally, 10 signup requests per IP,
+and 60 money-endpoint requests per authenticated account. Multiple API keys for
+one account share a bucket; admin money operations share a separate bucket.
+All four money routes share these counters, including authenticated failures
+and replay requests. Responses use the standard 429 error envelope and include
+`Retry-After` in seconds. The app does not trust forwarded IP headers by default.
+
+Configure `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_GLOBAL_MAX`,
+`RATE_LIMIT_ACCOUNTS_MAX`, and `RATE_LIMIT_MONEY_MAX`. `RATE_LIMIT_ENABLED`
+accepts `true`/`false`; when unset it defaults to false in tests and true
+otherwise. These per-process counters reset on restart and are not shared
+across multiple server instances.
+
+Unhandled database uniqueness/check violations map to 409/422 without exposing
+database error details. Transactions retry only SQLSTATE 40001 and 40P01,
+up to three retries after the initial attempt, with small jittered backoff.
+Each failed attempt rolls back and releases its connection before retrying;
+exhaustion returns 503. Ambiguous network failures are never automatically retried.
+Transaction callbacks must keep external side effects outside the transaction.
+
+Each newly committed movement emits one info-level `money_movement` event with
+`transferId`, `type`, `amount`, `from`, `to`, `requestId`, and `durationMs`.
+Replays and rolled-back attempts emit no movement event. Request headers, API
+keys, descriptions and raw error messages are excluded from these logs.
+Unhandled rejections and uncaught exceptions emit a fatal category-only event,
+stop accepting requests, close the database pool, and exit with status 1;
+the shutdown deadline bounds cleanup to ten seconds.
+
+## Concurrency verification
+
+`npm run test:concurrency` runs seven real PostgreSQL/HTTP contention scenarios
+against one listening test server. Tests use `DB_POOL_MAX=20` and verify twenty
+distinct PostgreSQL backends; normal development defaults to ten connections.
+Fixed PRNG seeds and explicit completion barriers make the workload reproducible
+without sleeps, mocks or client-side request retries. The HTTP agent permits
+300 concurrent sockets. Rate limits remain disabled in this test environment.
+
+The suite covers 50-way overdraft contention, 30 identical idempotency requests,
+changed-body key reuse, 100 opposing transfers, a 300-operation mixed workload
+across five user wallets, 20 competing reversals, and raw ledger immutability.
+Every scenario reconciles balances and checks conservation including EXTERNAL.
+It also checks running balances derived from ledger order to ensure no committed
+intermediate user balance was negative. Response bodies match for idempotent
+replays; their HTTP statuses deliberately distinguish 201 creation from 200 replay.
+
+Run `npm run test:concurrency:repeat` for five fresh Vitest runs in a fail-fast
+loop. The database is reset between scenarios through the existing test-only
+privileged helper; all posting and immutability assertions use the application
+pool. Never run these tests against a production database.

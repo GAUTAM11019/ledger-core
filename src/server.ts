@@ -27,10 +27,19 @@ function shutdown() {
       })
       .catch(() => {
         logger.error('Database shutdown failed');
-        process.exitCode = 1;
+        process.exit(1);
       });
   });
 }
+function fatal(event: 'unhandledRejection' | 'uncaughtException') {
+  // Exception messages/stacks can embed credentials or raw request bodies.
+  // Log the failure category without serializing the untrusted reason.
+  logger.fatal({ event }, 'Fatal process error');
+  process.exitCode = 1;
+  shutdown();
+}
+process.on('unhandledRejection', () => fatal('unhandledRejection'));
+process.on('uncaughtException', () => fatal('uncaughtException'));
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 server.on('error', () => {

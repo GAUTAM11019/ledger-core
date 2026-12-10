@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Logger } from 'pino';
+import { logger } from '../logger.js';
 import { withTransaction, withSavepoint } from '../db/pool.js';
 import type { Auth } from '../types/auth.js';
 import {
@@ -27,6 +29,7 @@ export type TransferRequest = {
   description?: string;
 };
 export type FundingRequest = { walletId: string; amountMinor: number };
+export type MovementContext = { requestId: string; logger: Logger };
 
 export function serializeTransfer(row: TransferRow) {
   const amount = BigInt(row.amount_minor);
@@ -55,10 +58,12 @@ async function executeTransfer(
   accountId: string | null,
   key: string,
   request: TransferRequest | { reversesTransferId: string },
+  context: MovementContext = { requestId: randomUUID(), logger },
 ) {
+  const started = performance.now();
   // Any validation or posting failure rolls back the pending transfer and its
   // idempotency claim. A retry with the same key may therefore execute again.
-  return withTransaction(
+  const result = await withTransaction(
     async (client) => {
       let resolved: TransferRequest;
       let reversalId: string | undefined;
@@ -238,36 +243,80 @@ async function executeTransfer(
     },
     { isolation: 'READ COMMITTED' },
   );
+  // Emit only after COMMIT, once per new movement; retries and idempotent
+  // replays do not generate extra money-movement events. No request/body secrets.
+  if (!result.replay)
+    context.logger.info(
+      {
+        event: 'money_movement',
+        transferId: result.transfer.id,
+        type: result.transfer.type,
+        amount: result.transfer.amount_minor,
+        from: result.transfer.from_wallet_id,
+        to: result.transfer.to_wallet_id,
+        requestId: context.requestId,
+        durationMs: Math.round(performance.now() - started),
+      },
+      'Money movement committed',
+    );
+  return result;
 }
 
 export function transfer(
   accountId: string,
   key: string,
   input: TransferRequest,
+  context?: MovementContext,
 ) {
-  return executeTransfer('transfer', accountId, key, input);
+  return executeTransfer('transfer', accountId, key, input, context);
 }
-export function deposit(key: string, input: FundingRequest) {
-  return executeTransfer('deposit', null, key, {
-    fromWalletId: EXTERNAL_WALLET_ID,
-    toWalletId: input.walletId,
-    amountMinor: input.amountMinor,
-  });
+export function deposit(
+  key: string,
+  input: FundingRequest,
+  context?: MovementContext,
+) {
+  return executeTransfer(
+    'deposit',
+    null,
+    key,
+    {
+      fromWalletId: EXTERNAL_WALLET_ID,
+      toWalletId: input.walletId,
+      amountMinor: input.amountMinor,
+    },
+    context,
+  );
 }
-export function withdraw(key: string, input: FundingRequest) {
-  return executeTransfer('withdrawal', null, key, {
-    fromWalletId: input.walletId,
-    toWalletId: EXTERNAL_WALLET_ID,
-    amountMinor: input.amountMinor,
-  });
+export function withdraw(
+  key: string,
+  input: FundingRequest,
+  context?: MovementContext,
+) {
+  return executeTransfer(
+    'withdrawal',
+    null,
+    key,
+    {
+      fromWalletId: input.walletId,
+      toWalletId: EXTERNAL_WALLET_ID,
+      amountMinor: input.amountMinor,
+    },
+    context,
+  );
 }
 
-export function reverseTransfer(auth: Auth, key: string, id: string) {
+export function reverseTransfer(
+  auth: Auth,
+  key: string,
+  id: string,
+  context?: MovementContext,
+) {
   return executeTransfer(
     'reversal',
     'accountId' in auth ? auth.accountId : null,
     key,
     { reversesTransferId: id },
+    context,
   );
 }
 

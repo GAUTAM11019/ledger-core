@@ -1,7 +1,13 @@
 import { Pool, type PoolClient } from 'pg';
 import { config } from '../config.js';
+import { randomInt } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { AppError } from '../errors.js';
 
-export const pool = new Pool({ connectionString: config.DATABASE_URL });
+export const pool = new Pool({
+  connectionString: config.DATABASE_URL,
+  max: config.DB_POOL_MAX,
+});
 
 // Isolate an expected constraint error without aborting the enclosing transaction.
 export async function withSavepoint<T>(
@@ -27,7 +33,7 @@ const isolationLevels = [
 ] as const;
 type Isolation = (typeof isolationLevels)[number];
 
-export async function withTransaction<T>(
+async function transactionAttempt<T>(
   fn: (client: PoolClient) => Promise<T>,
   {
     isolation,
@@ -59,5 +65,34 @@ export async function withTransaction<T>(
     throw error;
   } finally {
     client.release(releaseError);
+  }
+}
+
+// Callbacks may run again: keep non-database side effects (including movement
+// logs) outside this helper. Retry only PostgreSQL's definitive aborted-tx codes,
+// never ambiguous network/connection errors after COMMIT.
+export async function withTransaction<T>(
+  fn: (client: PoolClient) => Promise<T>,
+  options: { isolation?: Isolation; readOnly?: boolean } = {},
+): Promise<T> {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await transactionAttempt(fn, options);
+    } catch (error) {
+      const transient =
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        (error.code === '40001' || error.code === '40P01');
+      if (!transient) throw error;
+      if (retry === 3)
+        throw new AppError(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'Transaction could not be completed; retry later',
+        );
+      // Each failed attempt has rolled back and released its client before waiting.
+      await delay(randomInt(10, 31) * 2 ** retry);
+    }
   }
 }

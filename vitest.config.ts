@@ -12,6 +12,10 @@ export default defineConfig({
       ADMIN_API_KEY: 'test-admin-key',
       NODE_ENV: 'test',
       LOG_LEVEL: 'silent',
+      // Do not inherit enabled development limits from .env; limiter tests
+      // explicitly opt in through createApp's per-instance configuration.
+      RATE_LIMIT_ENABLED: 'false',
+      DB_POOL_MAX: '20',
     },
   },
 });

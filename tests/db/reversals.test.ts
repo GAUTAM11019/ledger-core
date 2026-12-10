@@ -37,6 +37,7 @@ function funding(
 function reverse(id = originalId, key = randomUUID(), token = bob.apiKey) {
   return request(app)
     .post(`/v1/transfers/${id}/reverse`)
+    .type('json')
     .auth(token, { type: 'bearer' })
     .set('Idempotency-Key', key);
 }
@@ -167,9 +168,13 @@ describe('transfer reversals and reads', () => {
   });
 
   it('requires idempotency, authentication and valid params, and rejects an unexpected body', async () => {
-    await request(app).post(`/v1/transfers/${originalId}/reverse`).expect(401);
     await request(app)
       .post(`/v1/transfers/${originalId}/reverse`)
+      .type('json')
+      .expect(401);
+    await request(app)
+      .post(`/v1/transfers/${originalId}/reverse`)
+      .type('json')
       .auth(admin, { type: 'bearer' })
       .expect(400);
     await reverse('invalid', randomUUID(), admin).expect(400);
